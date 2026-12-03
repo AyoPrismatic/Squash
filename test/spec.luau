@@ -75,14 +75,20 @@ do
 			end
 		end
 		sample(`array/boolean/{n}`, S.array(boolean), bools)
-		sample(`array/boolean/fixed/{n}`, S.array(boolean, n), bools)
+		if n > 0 then -- 5.0.0 mixes these up
+			sample(`array/boolean/fixed/{n}`, S.array(boolean, n), bools)
+		end
 		sample(`array/boolean/u16/{n}`, S.array(boolean, S.u16()), bools)
 		sample(`array/opt-boolean/{n}`, S.array(S.opt(boolean)), opts)
 		sample(`array/opt-u16/{n}`, S.array(S.opt(S.u16())), sparse)
-		sample(`array/opt-u16/fixed/{n}`, S.array(S.opt(S.u16()), n), sparse)
+		if n > 0 then -- 5.0.0 mixes these up
+			sample(`array/opt-u16/fixed/{n}`, S.array(S.opt(S.u16()), n), sparse)
+		end
 		sample(`array/u8/{n}`, S.array(u8), numbers)
 		sample(`array/i24/{n}`, S.array(S.i24()), numbers)
-		sample(`array/f64/fixed/{n}`, S.array(S.f64(), n), numbers)
+		if n > 0 then -- 5.0.0 mixes these up
+			sample(`array/f64/fixed/{n}`, S.array(S.f64(), n), numbers)
+		end
 		sample(`array/u32/u8/{n}`, S.array(S.u32(), u8), numbers)
 		sample(`array/string/{n}`, S.array(str), words)
 		sample(`array/array/{n}`, S.array(S.array(u8)), { numbers, {}, numbers })
@@ -196,7 +202,7 @@ test("golden/same-bytes", function()
 end)
 
 -- Every sample has to survive in a cursor with other data around it, and in one that is exactly large enough.
-known("golden/round-trips", "boolean arrays", function()
+test("golden/round-trips", function()
 	for _, s in samples do
 		local size = #golden[s.name] // 2
 		local cursor = S.cursor(0)
@@ -213,7 +219,7 @@ end)
 
 -- Bugs --------------------------------------------------------------------------------------------------
 
-known("bug/long-boolean-arrays", "written past the end", function()
+test("bug/long-boolean-arrays", function()
 	for _, n in { 64, 65, 1000 } do
 		for _, length in { "none", n, S.u16() } do
 			local codec = S.array(S.boolean(), if length == "none" then nil else length)
@@ -223,7 +229,7 @@ known("bug/long-boolean-arrays", "written past the end", function()
 	end
 end)
 
-known("bug/array-of-length-0-and-without-length", "share a codec", function()
+test("bug/array-of-length-0-and-without-length", function()
 	local squash = fresh()
 	local fixed, dynamic = squash.array(squash.u8(), 0), squash.array(squash.u8())
 	local cursor = squash.cursor()
@@ -233,7 +239,7 @@ known("bug/array-of-length-0-and-without-length", "share a codec", function()
 	eq(squash.getpos(squash.getbuf(cursor)), 4)
 end)
 
-known("bug/tuples-with-nil", "skipped", function()
+test("bug/tuples-with-nil", function()
 	local u8 = S.u8()
 	local tuple = S.tuple(u8, S.opt(u8), u8, S.opt(u8))
 	local cursor = S.cursor()
@@ -244,13 +250,13 @@ known("bug/tuples-with-nil", "skipped", function()
 	eq(u8.des(cursor), 99)
 end)
 
-known("bug/large-u64", "low bits lost", function()
+test("bug/large-u64", function()
 	for _, value in { 2 ^ 63, 2 ^ 63 + 2 ^ 20, 2 ^ 64 - 2048 } do
 		eq(transfer(S.u64(), value), value)
 	end
 end)
 
-known("bug/wide-ranges", "rounded", function()
+test("bug/wide-ranges", function()
 	for _, case in { { -2 ^ 53, 2 ^ 53 }, { -2 ^ 54, 2 ^ 53 }, { -2 ^ 62, 2 ^ 62 }, { 1, 2 ^ 55 } } do
 		local range = S.range(case[1], case[2])
 		for _, value in { case[1], case[2], 1, 2, 5, 1000000007, if case[1] < 0 then -1 else 3 } do
@@ -259,13 +265,13 @@ known("bug/wide-ranges", "rounded", function()
 	end
 end)
 
-known("bug/dates-before-1970", "out of range", function()
+test("bug/dates-before-1970", function()
 	for _, ms in { -1, -17987443200000, 0, 2 ^ 47 + 5, 253402300799999 } do
 		eq(transfer(S.DateTime(), g.DateTime.fromUnixTimestampMillis(ms)).UnixTimestampMillis, ms)
 	end
 end)
 
-known("bug/endless-tweens", "127 repeats", function()
+test("bug/endless-tweens", function()
 	for _, case in { { -1, true }, { -1, false }, { 0, false }, { 127, true }, { 100000, false } } do
 		local info = transfer(S.TweenInfo(), g.TweenInfo.new(1, Enum.EasingStyle.Quad, Enum.EasingDirection.In, case[1], case[2], 0))
 		eq(info.RepeatCount, case[1])
@@ -273,7 +279,7 @@ known("bug/endless-tweens", "127 repeats", function()
 	end
 end)
 
-known("bug/empty-cursors", "read their header", function()
+test("bug/empty-cursors", function()
 	for _, name in { "u8", "u16", "i24", "u32", "f32", "f64", "u64", "boolean", "vlq", "string", "buffer", "Color3" } do
 		local cursor = S.cursor()
 		throws(function()
@@ -289,7 +295,7 @@ known("bug/empty-cursors", "read their header", function()
 	eq(S.u8().des(cursor), 1)
 end)
 
-known("bug/lengths-from-bad-data", "allocated without a check", function()
+test("bug/lengths-from-bad-data", function()
 	for _, codec in { S.string(), S.buffer(), S.array(S.u8()), S.array(S.boolean()), S.array(S.opt(S.boolean())), S.array(S.string()) } do
 		local cursor = S.cursor()
 		S.vlq().ser(cursor, 2 ^ 50)
@@ -301,7 +307,7 @@ known("bug/lengths-from-bad-data", "allocated without a check", function()
 	end
 end)
 
-known("bug/fixed-strings", "stale bytes, or past the end", function()
+test("bug/fixed-strings", function()
 	local codec, cursor = S.string(4), S.cursor()
 	codec.ser(cursor, "ABCD")
 	codec.des(cursor)
@@ -310,7 +316,7 @@ known("bug/fixed-strings", "stale bytes, or past the end", function()
 	eq(transfer(S.string(2), "ABCD", 2), "AB")
 end)
 
-known("bug/more-than-256-literals", "another value", function()
+test("bug/more-than-256-literals", function()
 	local list = {}
 	for i = 1, 257 do
 		list[i] = i
@@ -322,7 +328,7 @@ known("bug/more-than-256-literals", "another value", function()
 	end)
 end)
 
-known("bug/fixed-maps-with-another-size", "shift what follows", function()
+test("bug/fixed-maps-with-another-size", function()
 	throws(function()
 		transfer(S.map(S.u8(), S.u8(), 1), { [1] = 1, [2] = 2 })
 	end, "length")
@@ -346,7 +352,7 @@ test("print/large-cursor", function()
 	eq(string.sub(printed, 1, 14), "Pos: 0 / 65536")
 end)
 
-known("bug/fonts-from-the-catalog", "invalid family", function()
+test("bug/fonts-from-the-catalog", function()
 	local font = g.Font.new("rbxassetid://12187370747", Enum.FontWeight.Medium, Enum.FontStyle.Normal)
 	local copy = transfer(S.Font(), font)
 	eq(copy.Family, font.Family)
@@ -356,7 +362,7 @@ known("bug/fonts-from-the-catalog", "invalid family", function()
 	eq(transfer(S.Font(), g.Font.new("rbxasset://fonts/families/Arial.json"), 6).Family, "rbxasset://fonts/families/Arial.json")
 end)
 
-known("bug/catalog-filters", "wrong enum, and lost", function()
+test("bug/catalog-filters", function()
 	local params = g.CatalogSearchParams.new()
 	params.AssetTypes = { Enum.AvatarAssetType.Hat, Enum.AvatarAssetType.Shirt }
 	params.BundleTypes = { Enum.BundleType.BodyParts }
@@ -367,7 +373,7 @@ known("bug/catalog-filters", "wrong enum, and lost", function()
 	eq(copy.CreatorType, Enum.CreatorTypeFilter.Group)
 end)
 
-known("bug/lost-fields", "lost", function()
+test("bug/lost-fields", function()
 	local overlap = g.OverlapParams.new()
 	overlap.MaxParts, overlap.Tolerance, overlap.BruteForceAllSlow = 65536, 0.0625, true
 	local copy = transfer(S.OverlapParams(), overlap)
@@ -381,7 +387,7 @@ known("bug/lost-fields", "lost", function()
 	deepEq({ physical.Density, physical.ElasticityWeight, physical.AcousticAbsorption }, { 1, 5, 0.25 })
 end)
 
-known("bug/half-turns", "the wrong axis", function()
+test("bug/half-turns", function()
 	local squash = fresh() -- as Roblox: ToAxisAngle returns an axis of the coordinate system close to a half turn
 	local real = g.CFrame.fromAxisAngle(g.Vector3.new(5, 13, 5).Unit, math.pi)
 	local fake = setmetatable({ Position = real.Position }, {
@@ -401,7 +407,7 @@ known("bug/half-turns", "the wrong axis", function()
 	eq(angle < 0.02, true, tostring(angle))
 end)
 
-known("bug/codecs-are-freed", "kept for good", function()
+test("bug/codecs-are-freed", function()
 	local squash = fresh()
 	local weak = setmetatable({}, { __mode = "k" })
 	for i = 1, 50 do
@@ -438,6 +444,40 @@ end)
 
 -- Strings -------------------------------------------------------------------------------------------------
 
+-- arrays and vectors write numbers without the cursor functions, the bytes have to be the same
+test("numbers/grouped-like-alone", function()
+	for _, name in { "u8", "u16", "u24", "u32", "u40", "u48", "u56", "u64", "i8", "i16", "i24", "i32", "i40", "i48", "i56", "i64", "f32", "f64" } do
+		local codec, size = S[name](), tonumber(string.sub(name, 2))
+		local kind = string.sub(name, 1, 1)
+		local list = { 0, 1, 2, 100, 127 }
+		if kind ~= "f" then
+			for power = 7, math.min(size - (if kind == "i" then 1 else 0), 53) do
+				table.insert(list, 2 ^ power - 1)
+				if kind == "i" then
+					table.insert(list, -2 ^ power)
+					table.insert(list, 1 - 2 ^ power)
+				end
+			end
+		end
+		local one, grouped = S.cursor(), S.cursor()
+		for _, x in list do
+			codec.ser(one, x)
+		end
+		S.array(codec, #list).ser(grouped, list)
+		eq(hex(one), hex(grouped), name)
+		deepEq(S.array(codec, #list).des(grouped), list, name)
+		for i = 1, #list - 2 do
+			local value = { X = list[i], Y = list[i + 1], Z = list[i + 2] }
+			one, grouped = S.cursor(), S.cursor()
+			codec.ser(one, value.Z)
+			codec.ser(one, value.Y)
+			codec.ser(one, value.X)
+			S.Vector3(codec).ser(grouped, value)
+			eq(hex(one), hex(grouped), name)
+		end
+	end
+end)
+
 test("strings/convert", function()
 	local s = S.string
 	eq(s.convert("255", s.decimal, s.binary), "11111111")
@@ -461,7 +501,7 @@ test("strings/convert", function()
 end)
 
 -- Random nested codecs in small and in reused cursors
-known("fuzz/nested-codecs", "boolean arrays", function()
+test("fuzz/nested-codecs", function()
 	local reused = S.cursor(1)
 	for seed = 1, 300 do
 		math.randomseed(seed)
