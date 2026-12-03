@@ -1,19 +1,16 @@
 [package]
-name = "data-oriented-house/squash"
-version = "5.0.0"
+name = "ayoprismatic/squash"
+version = "1.0.0"
 registry = "https://github.com/UpliftGames/wally-index"
-licence = "MIT"
-authors = ["Sona"]
+license = "MIT"
+authors = ["Sona (original Squash)", "AyoPrismatic (fork, AI-assisted improvements)"]
+repository = "https://github.com/AyoPrismatic/Squash"
 
-description = "A comprehensive and flat library for compressing and decompressing all data types, optimized for minimizing size."
+description = "AI-improved fork of Squash (Data-Oriented-House/Squash). Changes were made with AI assistance; not affiliated with or endorsed by the upstream author."
 
 realm = "shared"
 
-# exclude = ["**"]
-# include = [
-#     "src/**",
-#     "LICENSE",
-#     "wally.toml",
-# ]
+exclude = ["**"]
+include = ["init.luau", "wally.toml", "README.md", "CHANGELOG.md", "LICENSE"]
 
 [dependencies]

@@ -1603,7 +1603,7 @@ local numberLoops: {
 }
 do
 	-- by element codec, then by length
-	local arrayCache = setmetatable({}, { __mode = 'k' }) :: { [any]: { [any]: any } }
+	local arrayCache: { [any]: { [any]: any } } = setmetatable({}, { __mode = 'k' }) :: any
 	local NO_LENGTH = {}
 
 	function Squash.array<T>(serdes: SerDes<T>, length: Length?): SerDes<{ T }>

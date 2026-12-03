@@ -1,6 +1,7 @@
 {
     "name": "Squash",
+    "globIgnorePaths": ["**/wally.toml", "**/moonwave.luau", "**/*.md", "**/LICENSE"],
     "tree": {
-        "$path": "src/init.luau"
+        "$path": "src"
     }
 }

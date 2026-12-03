@@ -67,7 +67,7 @@ Serializers.enemiesManually = {
 	ser = function(cursor, data)
 		local n = #data.x
 
-		tryrealloc(cursor, 8 * n)
+		tryrealloc(cursor, 8 * n + 2)
 		local buf = getbuf(cursor)
 
 		local p = getpos(buf)
