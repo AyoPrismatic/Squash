@@ -465,37 +465,86 @@ local function popbool(cursor: Cursor): (boolean, boolean, boolean, boolean, boo
 	return x % 2 >= 1, x % 4 >= 2, x % 8 >= 4, x % 16 >= 8, x % 32 >= 16, x % 64 >= 32, x % 128 >= 64, x % 256 >= 128
 end
 
+-- VLQ digits go in whole words: a buffer call costs several arithmetic ops in the interpreter.
+-- spread puts the base-128 digits of r (2: r < 2^14, 4: r < 2^28) one in each byte of a little-endian
+-- word. pack undoes it.
+local function spread2(r: number): number
+	return r + r // 2 ^ 7 * 2 ^ 7
+end
+
+local function spread4(r: number): number
+	return r + r // 2 ^ 7 * 2 ^ 7 + r // 2 ^ 14 * 2 ^ 15 + r // 2 ^ 21 * 2 ^ 23
+end
+
+local function pack2(w: number): number
+	return w - w // 2 ^ 8 * 2 ^ 7
+end
+
+local function pack4(w: number): number
+	return w - w // 2 ^ 8 * 2 ^ 7 - w // 2 ^ 16 * 2 ^ 14 - w // 2 ^ 24 * 2 ^ 21
+end
+
+-- the lowest digit first, all others have the high bit; 8 digits at most
 local function pushvlqrealloc(cursor: Cursor, x: number)
 	if x < 128 then
 		local buf, pos = reserve(cursor, 1)
 		buffer.writeu8(buf, pos, if x < 0 then x % 128 else x)
 		setpos(buf, pos + 1)
 		return
+	elseif x ~= x or x == math.huge then -- preserve writeu8 conversion for NaN and infinity
+		local count = if x == x then 8 else 2
+		local buf, pos = reserve(cursor, count)
+		buffer.writeu8(buf, pos, x % 128)
+		for i = pos + 1, pos + count - 1 do
+			x //= 128
+			buffer.writeu8(buf, i, x % 128 + 128)
+		end
+		setpos(buf, pos + count)
+		return
 	end
 
-	local count = 2
-	if x >= 2 ^ 49 then
-		count = 8
-	elseif x >= 2 ^ 42 then
-		count = 7
-	elseif x >= 2 ^ 35 then
-		count = 6
-	elseif x >= 2 ^ 28 then
-		count = 5
-	elseif x >= 2 ^ 21 then
-		count = 4
-	elseif x >= 2 ^ 14 then
-		count = 3
+	-- Truncate before adding high bits, or a fraction just below an integer can round up.
+	x = math.floor(x)
+	if x < 2 ^ 14 then
+		local buf, pos = reserve(cursor, 2)
+		buffer.writeu16(buf, pos, spread2(x) + 0x8000)
+		setpos(buf, pos + 2)
+		return
+	elseif x < 2 ^ 21 then
+		local buf, pos = reserve(cursor, 3)
+		buffer.writeu16(buf, pos, spread2(x % 2 ^ 14) + 0x8000)
+		buffer.writeu8(buf, pos + 2, x // 2 ^ 14 % 128 + 128)
+		setpos(buf, pos + 3)
+		return
 	end
 
-	-- the lowest digit first, all others have the high bit
-	local buf, pos = reserve(cursor, count)
-	buffer.writeu8(buf, pos, x % 128)
-	for i = pos + 1, pos + count - 1 do
-		x //= 128
-		buffer.writeu8(buf, i, x % 128 + 128)
+	local low = spread4(x % 2 ^ 28) + 0x80808000
+	if x < 2 ^ 28 then
+		local buf, pos = reserve(cursor, 4)
+		buffer.writeu32(buf, pos, low)
+		setpos(buf, pos + 4)
+	elseif x < 2 ^ 35 then
+		local buf, pos = reserve(cursor, 5)
+		buffer.writeu32(buf, pos, low)
+		buffer.writeu8(buf, pos + 4, x // 2 ^ 28 % 128 + 128)
+		setpos(buf, pos + 5)
+	elseif x < 2 ^ 42 then
+		local buf, pos = reserve(cursor, 6)
+		buffer.writeu32(buf, pos, low)
+		buffer.writeu16(buf, pos + 4, spread2(x // 2 ^ 28 % 2 ^ 14) + 0x8080)
+		setpos(buf, pos + 6)
+	elseif x < 2 ^ 49 then
+		local buf, pos = reserve(cursor, 7)
+		buffer.writeu32(buf, pos, low)
+		buffer.writeu16(buf, pos + 4, spread2(x // 2 ^ 28 % 2 ^ 14) + 0x8080)
+		buffer.writeu8(buf, pos + 6, x // 2 ^ 42 % 128 + 128)
+		setpos(buf, pos + 7)
+	else
+		local buf, pos = reserve(cursor, 8)
+		buffer.writeu32(buf, pos, low)
+		buffer.writeu32(buf, pos + 4, spread4(x // 2 ^ 28 % 2 ^ 28) + 0x80808080)
+		setpos(buf, pos + 8)
 	end
-	setpos(buf, pos + count)
 end
 
 local function popvlq(cursor: Cursor): number
@@ -510,17 +559,44 @@ local function popvlq(cursor: Cursor): number
 		setpos(buf, pos)
 		return digit
 	end
-	local x = digit - 128
-	local last = pos - 7 -- of 8 digits
-	repeat
+	-- The 4 bytes that end at pos, the top digit last. pos - 3 >= 1, and bytes below OFFSET_SIZE only
+	-- decide where the number ends, which then underflows.
+	local word = buffer.readu32(buf, pos - 3)
+	local x
+	if word % 2 ^ 24 < 2 ^ 23 then
 		pos -= 1
+		x = pack2(word // 2 ^ 16 - 0x8000)
+	elseif word % 2 ^ 16 < 2 ^ 15 then
+		pos -= 2
+		x = pack4(word // 2 ^ 8 - 0x808000)
+	elseif word % 2 ^ 8 < 2 ^ 7 then
+		pos -= 3
+		x = pack4(word - 0x80808000)
+	else
+		pos -= 4
 		if pos < OFFSET_SIZE then
 			underflow()
 		end
-		digit = buffer.readu8(buf, pos)
-		x = x * 128 + bit32.band(digit, 127)
-	until digit < 128 or pos == last
-
+		-- 28 bits each, so the sum rounds once past 2^53, as digit by digit did
+		x = pack4(word - 0x80808080)
+		word = buffer.readu32(buf, pos - 3)
+		if word < 2 ^ 31 then
+			x = x * 2 ^ 7 + word // 2 ^ 24
+		elseif word % 2 ^ 24 < 2 ^ 23 then
+			pos -= 1
+			x = x * 2 ^ 14 + pack2(word // 2 ^ 16 - 0x8000)
+		elseif word % 2 ^ 16 < 2 ^ 15 then
+			pos -= 2
+			x = x * 2 ^ 21 + pack4(word // 2 ^ 8 - 0x808000)
+		else
+			-- the 8th digit ends the number, with or without its high bit
+			pos -= 3
+			x = x * 2 ^ 28 + pack4(word - 0x80808000 - word % 256 + word % 128)
+		end
+	end
+	if pos < OFFSET_SIZE then
+		underflow()
+	end
 	setpos(buf, pos)
 	return x
 end
