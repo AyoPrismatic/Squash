@@ -468,7 +468,7 @@ end
 local function pushvlqrealloc(cursor: Cursor, x: number)
 	if x < 128 then
 		local buf, pos = reserve(cursor, 1)
-		buffer.writeu8(buf, pos, x % 128)
+		buffer.writeu8(buf, pos, if x < 0 then x % 128 else x)
 		setpos(buf, pos + 1)
 		return
 	end
@@ -506,16 +506,20 @@ local function popvlq(cursor: Cursor): number
 	end
 
 	local digit = buffer.readu8(buf, pos)
-	local x = digit % 128
+	if digit < 128 then
+		setpos(buf, pos)
+		return digit
+	end
+	local x = digit - 128
 	local last = pos - 7 -- of 8 digits
-	while digit >= 128 and pos > last do
+	repeat
 		pos -= 1
 		if pos < OFFSET_SIZE then
 			underflow()
 		end
 		digit = buffer.readu8(buf, pos)
-		x = x * 128 + digit % 128
-	end
+		x = x * 128 + bit32.band(digit, 127)
+	until digit < 128 or pos == last
 
 	setpos(buf, pos)
 	return x

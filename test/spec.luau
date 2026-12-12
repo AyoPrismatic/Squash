@@ -295,6 +295,28 @@ test("bug/empty-cursors", function()
 	eq(S.u8().des(cursor), 1)
 end)
 
+test("vlq/wire-and-cursor", function()
+	local codec = S.vlq()
+	for _, case in {
+		{ -1.5, "7e", 126 }, { 127.75, "7f", 127 }, { 128.5, "0081", 128 },
+		{ 2 ^ 40 + 5, "0580808080a0", 2 ^ 40 + 5 },
+		{ 2 ^ 56, "0080808080808080", 0 },
+	} do
+		local cursor = encode(codec, case[1], 1)
+		eq(hex(cursor), case[2])
+		eq(codec.des(cursor), case[3])
+		eq(S.getpos(S.getbuf(cursor)), 4)
+	end
+	local short = S.frombuffer(buffer.fromstring(string.rep("\128", 7)))
+	throws(function()
+		codec.des(short)
+	end, "cursor")
+	eq(S.getpos(S.getbuf(short)), 11)
+	local capped = S.frombuffer(buffer.fromstring("A" .. string.rep("\129", 8)))
+	eq(codec.des(capped), (2 ^ 56 - 1) // 127)
+	eq(S.u8().des(capped), 65)
+end)
+
 test("bug/lengths-from-bad-data", function()
 	for _, codec in { S.string(), S.buffer(), S.array(S.u8()), S.array(S.boolean()), S.array(S.opt(S.boolean())), S.array(S.string()) } do
 		local cursor = S.cursor()

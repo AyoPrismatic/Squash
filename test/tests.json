@@ -1,5 +1,5 @@
 {
-	"passed": 25,
+	"passed": 26,
 	"failed": 0,
 	"known_failures": 0,
 	"tests": [
@@ -13,6 +13,7 @@
 		{"id": "bug/dates-before-1970", "status": "pass"},
 		{"id": "bug/endless-tweens", "status": "pass"},
 		{"id": "bug/empty-cursors", "status": "pass"},
+		{"id": "vlq/wire-and-cursor", "status": "pass"},
 		{"id": "bug/lengths-from-bad-data", "status": "pass"},
 		{"id": "bug/fixed-strings", "status": "pass"},
 		{"id": "bug/more-than-256-literals", "status": "pass"},
