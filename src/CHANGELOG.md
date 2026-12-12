@@ -1,5 +1,9 @@
 # Changelog
 
+## ayoprismatic/squash 1.0.1
+
+- Faster short string writes and variable-length integer encoding and decoding. The public API and wire format are unchanged.
+
 ## ayoprismatic/squash 1.0.0
 
 Fork of `data-oriented-house/squash@5.0.0` (6ce4f1e). Same public API. The 359 samples of `test/spec.luau` write exactly the

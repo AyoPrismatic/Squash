@@ -1,6 +1,6 @@
 [package]
 name = "ayoprismatic/squash"
-version = "1.0.0"
+version = "1.0.1"
 registry = "https://github.com/UpliftGames/wally-index"
 license = "MIT"
 authors = ["Sona (original Squash)", "AyoPrismatic (fork, AI-assisted improvements)"]
