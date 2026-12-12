@@ -524,16 +524,25 @@ end
 local function pushstr(cursor: Cursor, x: string, length: number?)
 	local len = length or #x
 	local buf, pos = reserve(cursor, len)
+	if not length then
+		buffer.writestring(buf, pos, x, len)
+		local tail = pos + len
+		-- Preserve two-step growth when only the payload fits.
+		if len < 128 and tail < buffer.len(buf) then
+			buffer.writeu8(buf, tail, len)
+			setpos(buf, tail + 1)
+		else
+			setpos(buf, tail)
+			pushvlqrealloc(cursor, len)
+		end
+		return
+	end
 	local count = math.min(#x, len)
 	buffer.writestring(buf, pos, x, count)
 	if count < len then
 		buffer.fill(buf, pos + count, 0, len - count)
 	end
 	setpos(buf, pos + len)
-
-	if not length then
-		pushvlqrealloc(cursor, len)
-	end
 end
 
 local function popstr(cursor: Cursor, length: number?)

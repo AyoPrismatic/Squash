@@ -478,6 +478,31 @@ test("numbers/grouped-like-alone", function()
 	end
 end)
 
+-- One-byte lengths have their own path, the bytes are the same on both sides of every prefix size
+test("strings/length-prefix", function()
+	local str, u8 = S.string(), S.u8()
+	for n, prefix in { [0] = "\0", [1] = "\1", [127] = "\127", [128] = "\0\129", [16383] = "\127\255", [16384] = "\0\128\129" } do
+		local text = string.rep("s", n)
+		-- behind another byte: no room, room for the text only, exactly enough, more than enough
+		for _, size in { 0, n + 1, n + 1 + #prefix, n + 64 } do
+			local cursor = S.cursor(size)
+			u8.ser(cursor, 42)
+			str.ser(cursor, text)
+			eq(buffer.tostring(S.tobuffer(cursor)), "*" .. text .. prefix, `{n} in {size}`)
+			eq(str.des(cursor), text, `{n} in {size}`)
+			eq(u8.des(cursor), 42, `{n} in {size}`)
+		end
+	end
+end)
+
+test("strings/truncated", function()
+	local cursor = S.frombuffer(buffer.fromstring("ab\3"))
+	throws(function()
+		S.string().des(cursor)
+	end, "cursor")
+	eq(S.getpos(S.getbuf(cursor)), 6) -- the length is consumed, the text is not
+end)
+
 test("strings/convert", function()
 	local s = S.string
 	eq(s.convert("255", s.decimal, s.binary), "11111111")

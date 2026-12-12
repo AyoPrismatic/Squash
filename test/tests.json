@@ -1,5 +1,5 @@
 {
-	"passed": 23,
+	"passed": 25,
 	"failed": 0,
 	"known_failures": 0,
 	"tests": [
@@ -24,6 +24,8 @@
 		{"id": "bug/half-turns", "status": "pass"},
 		{"id": "bug/codecs-are-freed", "status": "pass"},
 		{"id": "numbers/grouped-like-alone", "status": "pass"},
+		{"id": "strings/length-prefix", "status": "pass"},
+		{"id": "strings/truncated", "status": "pass"},
 		{"id": "strings/convert", "status": "pass"},
 		{"id": "fuzz/nested-codecs", "status": "pass"}
 	]
