@@ -1,11 +1,11 @@
 > **AI-improved fork.** This is `ayoprismatic/squash`, a fork of [Squash](https://github.com/Data-Oriented-House/Squash) by Sona (Data-Oriented-House).
-> Its changes were made with AI assistance (Claude) and checked against an offline spec that compares the written bytes with 5.0.0 (`test/spec.luau`).
+> Its changes were made with AI assistance (Claude and Codex) and checked against an offline spec that compares the written bytes with 5.0.0 (`test/spec.luau`).
 > It is not affiliated with or endorsed by the upstream author. For the original package, use `data-oriented-house/squash` on Wally.
 >
-> Version 1.0.1 is unpublished. Once it is available on Wally, use
+> Add Squash to the `[dependencies]` section of `wally.toml`.
 >
 > ```toml
-> Squash = "ayoprismatic/squash@^1.0.1"
+> Squash = "ayoprismatic/squash@^1.0.2"
 > ```
 >
 > Every change is listed in [CHANGELOG.md](src/CHANGELOG.md).

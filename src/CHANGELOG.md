@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## ayoprismatic/squash 1.0.2
 
 - Short buffers write their length directly when space permits. Encoded bytes and cursor growth are unchanged.
 - Scalar signed reads use the same signed high word as arrays. This fixes a sign error near the positive limits of i56 and i64. Out-of-range i64 writes now wrap the low word consistently with arrays.
