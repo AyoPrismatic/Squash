@@ -1,6 +1,6 @@
 --!strict
---!native
 --!optimize 2
+--!native
 
 export type Cursor = { buffer }
 
@@ -266,7 +266,7 @@ local function popi2(cursor: Cursor)
 	return buffer.readi16(buf, pos)
 end
 
-local function pushi3(cursor, x: number)
+local function pushi3(cursor: Cursor, x: number)
 	local buf = getbuf(cursor)
 	local pos = getpos(buf)
 	setpos(buf, pos + 3)
@@ -274,17 +274,16 @@ local function pushi3(cursor, x: number)
 	buffer.writeu16(buf, pos + 1, x // 256)
 end
 
-local function popi3(cursor)
+local function popi3(cursor: Cursor)
 	local buf = getbuf(cursor)
 	local pos = getpos(buf) - 3
 	if pos < OFFSET_SIZE then
 		underflow()
 	end
 	local x1 = buffer.readu8(buf, pos)
-	local x2 = buffer.readu16(buf, pos + 1)
+	local x2 = buffer.readi16(buf, pos + 1)
 	setpos(buf, pos)
-	local x = x1 + x2 * 256
-	return if x >= 2 ^ 23 then x - (2 ^ 24) else x
+	return x1 + x2 * 256
 end
 
 local function pushi4(cursor: Cursor, x: number)
@@ -319,10 +318,7 @@ local function popi5(cursor: Cursor)
 		underflow()
 	end
 	setpos(buf, pos)
-	local x1 = buffer.readu8(buf, pos)
-	local x2 = buffer.readu32(buf, pos + 1)
-	local x = x1 + x2 * 256
-	return if x >= 2 ^ 39 then x - (2 ^ 40) else x
+	return buffer.readu8(buf, pos) + buffer.readi32(buf, pos + 1) * 256
 end
 
 local function pushi6(cursor: Cursor, x: number)
@@ -340,10 +336,7 @@ local function popi6(cursor: Cursor)
 		underflow()
 	end
 	setpos(buf, pos)
-	local x1 = buffer.readu16(buf, pos)
-	local x2 = buffer.readu32(buf, pos + 2)
-	local x = x1 + x2 * (256 ^ 2)
-	return if x >= 2 ^ 47 then x - (2 ^ 48) else x
+	return buffer.readu16(buf, pos) + buffer.readi32(buf, pos + 2) * 256 ^ 2
 end
 
 local function pushi7(cursor: Cursor, x: number)
@@ -362,18 +355,17 @@ local function popi7(cursor: Cursor)
 		underflow()
 	end
 	setpos(buf, pos)
-	local x1 = buffer.readu8(buf, pos)
-	local x2 = buffer.readu16(buf, pos + 1) * 256 + x1
-	local x3 = buffer.readu32(buf, pos + 3) * (256 ^ 3)
-	local x = x2 + x3
-	return if x >= 2 ^ 55 then x3 - (2 ^ 56) + x2 else x -- subtract before adding x2 to avoid some precision loss in negative numbers
+	-- Read the signed high word before rounding the sum, as in the array codecs.
+	return buffer.readu8(buf, pos) + buffer.readu16(buf, pos + 1) * 256 + buffer.readi32(buf, pos + 3) * 256 ^ 3
 end
 
 local function pushi8(cursor: Cursor, x: number)
 	local buf = getbuf(cursor)
 	local pos = getpos(buf)
 	setpos(buf, pos + 8)
-	buffer.writeu32(buf, pos, x)
+	-- Wrap before the signed conversion. Keep a negative remainder for negative
+	-- inputs so writeu32 truncates fractions toward zero as it did before.
+	buffer.writeu32(buf, pos, if x < 0 then x % -(2 ^ 32) else x % 2 ^ 32)
 	buffer.writeu32(buf, pos + 4, x // (256 ^ 4))
 end
 
@@ -384,10 +376,7 @@ local function popi8(cursor: Cursor)
 		underflow()
 	end
 	setpos(buf, pos)
-	local x1 = buffer.readu32(buf, pos)
-	local x2 = buffer.readu32(buf, pos + 4) * (256 ^ 4)
-	local x = x1 + x2
-	return if x >= 2 ^ 63 then x2 - (2 ^ 64) + x1 else x -- subtract before adding x1 to avoid some precision loss in negative numbers
+	return buffer.readu32(buf, pos) + buffer.readi32(buf, pos + 4) * 256 ^ 4
 end
 
 local function pushf4(cursor: Cursor, x: number)
@@ -476,11 +465,11 @@ local function spread4(r: number): number
 	return r + r // 2 ^ 7 * 2 ^ 7 + r // 2 ^ 14 * 2 ^ 15 + r // 2 ^ 21 * 2 ^ 23
 end
 
-local function pack2(w: number): number
+local function packVLQ2(w: number): number
 	return w - w // 2 ^ 8 * 2 ^ 7
 end
 
-local function pack4(w: number): number
+local function packVLQ4(w: number): number
 	return w - w // 2 ^ 8 * 2 ^ 7 - w // 2 ^ 16 * 2 ^ 14 - w // 2 ^ 24 * 2 ^ 21
 end
 
@@ -565,33 +554,33 @@ local function popvlq(cursor: Cursor): number
 	local x
 	if word % 2 ^ 24 < 2 ^ 23 then
 		pos -= 1
-		x = pack2(word // 2 ^ 16 - 0x8000)
+		x = packVLQ2(word // 2 ^ 16 - 0x8000)
 	elseif word % 2 ^ 16 < 2 ^ 15 then
 		pos -= 2
-		x = pack4(word // 2 ^ 8 - 0x808000)
+		x = packVLQ4(word // 2 ^ 8 - 0x808000)
 	elseif word % 2 ^ 8 < 2 ^ 7 then
 		pos -= 3
-		x = pack4(word - 0x80808000)
+		x = packVLQ4(word - 0x80808000)
 	else
 		pos -= 4
 		if pos < OFFSET_SIZE then
 			underflow()
 		end
 		-- 28 bits each, so the sum rounds once past 2^53, as digit by digit did
-		x = pack4(word - 0x80808080)
+		x = packVLQ4(word - 0x80808080)
 		word = buffer.readu32(buf, pos - 3)
 		if word < 2 ^ 31 then
 			x = x * 2 ^ 7 + word // 2 ^ 24
 		elseif word % 2 ^ 24 < 2 ^ 23 then
 			pos -= 1
-			x = x * 2 ^ 14 + pack2(word // 2 ^ 16 - 0x8000)
+			x = x * 2 ^ 14 + packVLQ2(word // 2 ^ 16 - 0x8000)
 		elseif word % 2 ^ 16 < 2 ^ 15 then
 			pos -= 2
-			x = x * 2 ^ 21 + pack4(word // 2 ^ 8 - 0x808000)
+			x = x * 2 ^ 21 + packVLQ4(word // 2 ^ 8 - 0x808000)
 		else
 			-- the 8th digit ends the number, with or without its high bit
 			pos -= 3
-			x = x * 2 ^ 28 + pack4(word - 0x80808000 - word % 256 + word % 128)
+			x = x * 2 ^ 28 + packVLQ4(word - 0x80808000 - word % 256 + word % 128)
 		end
 	end
 	if pos < OFFSET_SIZE then
@@ -638,15 +627,18 @@ end
 
 local function pushbuf(cursor: Cursor, x: buffer, length: number?)
 	local len = length or buffer.len(x)
-	tryrealloc(cursor, len)
-
-	local buf = getbuf(cursor)
-	local pos = getpos(buf)
+	local buf, pos = reserve(cursor, len)
 	buffer.copy(buf, pos, x, 0, len)
-	setpos(buf, pos + len)
-
-	if not length then
-		pushvlqrealloc(cursor, len)
+	-- As in pushstr, use a spare byte for short lengths without changing cursor growth.
+	local tail = pos + len
+	if not length and len < 128 and tail < buffer.len(buf) then
+		buffer.writeu8(buf, tail, len)
+		setpos(buf, tail + 1)
+	else
+		setpos(buf, tail)
+		if not length then
+			pushvlqrealloc(cursor, len)
+		end
 	end
 end
 
@@ -668,7 +660,7 @@ local function printcursor(cursor: Cursor): ()
 	local buf = getbuf(cursor)
 	local pos = getpos(buf) - OFFSET_SIZE
 
-	local bytes = table.create(buffer.len(buf) - OFFSET_SIZE)
+	local bytes = table.create(buffer.len(buf) - OFFSET_SIZE) :: { number }
 	for i = OFFSET_SIZE, buffer.len(buf) - 1 do
 		bytes[i - OFFSET_SIZE + 1] = buffer.readu8(buf, i)
 	end
@@ -718,18 +710,15 @@ function Squash.T<T>(x: SerDes<T>): T
 	return x :: any
 end
 
-local booleanCache
-do
-	booleanCache = {
-		ser = function(cursor: Cursor, a, b, c, d, e, f, g, h)
-			tryrealloc(cursor, 1)
-			pushbool(cursor, a, b, c, d, e, f, g, h)
-		end,
-		des = popbool,
-	}
-	function Squash.boolean()
-		return booleanCache
-	end
+local booleanCache = {
+	ser = function(cursor: Cursor, a, b, c, d, e, f, g, h)
+		tryrealloc(cursor, 1)
+		pushbool(cursor, a, b, c, d, e, f, g, h)
+	end,
+	des = popbool,
+}
+function Squash.boolean()
+	return booleanCache
 end
 
 do
@@ -1180,6 +1169,9 @@ do
 end
 
 do
+	-- The default vector type has three components. Some Luau builds expose a fourth.
+	type Vector4 = vector & { w: number }
+	local create4 = vector.create :: typeof(vector.create) & ((number, number, number, number) -> vector)
 	local vector4Cache = newcache()
 	function Squash.vector4(serdes: SerDes<number>): SerDes<vector>
 		if vector4Cache[serdes] then
@@ -1189,26 +1181,24 @@ do
 		local push, pop = serdes.ser, serdes.des
 		local vec: SerDes<vector> = {} :: any
 		function vec.ser(cursor, vector4)
-			push(cursor, vector4.w)
+			push(cursor, (vector4 :: Vector4).w)
 			push(cursor, vector4.z)
 			push(cursor, vector4.y)
 			push(cursor, vector4.x)
 		end
 
 		function vec.des(cursor)
-			return vector.create(pop(cursor), pop(cursor), pop(cursor), pop(cursor))
+			return create4(pop(cursor), pop(cursor), pop(cursor), pop(cursor))
 		end
 
 		vector4Cache[serdes] = vec
 		return vec
 	end
-end
 
-do
 	local is4wide = pcall(function()
-		return vector.zero.w
+		return (vector.zero :: Vector4).w
 	end)
-	Squash.vector = ((if is4wide then Squash.vector4 else Squash.vector3) :: any) :: typeof(Squash.vector3)
+	Squash.vector = if is4wide then Squash.vector4 else Squash.vector3
 end
 
 do
@@ -1222,7 +1212,7 @@ do
 		end
 		assert(min == min // 1 and max == max // 1 and min < max, 'min and max must be integers, and min < max')
 
-		local push, pop, bytes
+		local push: (Cursor, number) -> (), pop: (Cursor) -> number, bytes: number
 		local difference = max - min
 		if difference < 256 ^ 1 then
 			push, pop, bytes = pushu1, popu1, 1
@@ -1254,7 +1244,7 @@ do
 		if difference >= 2 ^ 53 then
 			-- x - min can't be exact, the halves are. the same bytes
 			local minhi, minlo = min // 2 ^ 32, min % 2 ^ 32
-			range.ser = function(cursor, x)
+			range.ser = function(cursor: Cursor, x: number)
 				local hi, lo = x // 2 ^ 32 - minhi, x % 2 ^ 32 - minlo
 				if lo < 0 then
 					hi -= 1
@@ -1330,15 +1320,19 @@ do
 			targetDigits[i - 1] = string.byte(outAlphabet, i)
 		end
 
-		local inputDigits = {}
+		local inputDigits: { number } = {}
 		for i = 1, #str do
 			table.insert(inputDigits, sourceDigits[string.byte(str, i)])
+		end
+
+		if #inputDigits == 0 then
+			return ''
 		end
 
 		local output = {}
 		local sourceBase = #inAlphabet
 		local targetBase = #outAlphabet
-		assert(targetBase > 1 or #inputDigits == 0, 'outAlphabet needs at least two characters')
+		assert(targetBase > 1, 'outAlphabet needs at least two characters')
 
 		-- long division, the lowest digit comes first. whole groups of digits at once, as far as numbers are exact
 		local group, groupBase = 1, targetBase
@@ -1594,96 +1588,96 @@ local numberLoops: {
 	},
 } = {
 	[Squash.u8()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writeu8(buf, pos + i - 1, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readu8(buf, pos + i - 1)
 			end
 		end,
 	},
 	[Squash.u16()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writeu16(buf, pos + (i - 1) * 2, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readu16(buf, pos + (i - 1) * 2)
 			end
 		end,
 	},
 	[Squash.u32()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writeu32(buf, pos + (i - 1) * 4, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readu32(buf, pos + (i - 1) * 4)
 			end
 		end,
 	},
 	[Squash.i8()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writei8(buf, pos + i - 1, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readi8(buf, pos + i - 1)
 			end
 		end,
 	},
 	[Squash.i16()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writei16(buf, pos + (i - 1) * 2, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readi16(buf, pos + (i - 1) * 2)
 			end
 		end,
 	},
 	[Squash.i32()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writei32(buf, pos + (i - 1) * 4, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readi32(buf, pos + (i - 1) * 4)
 			end
 		end,
 	},
 	[Squash.f32()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writef32(buf, pos + (i - 1) * 4, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readf32(buf, pos + (i - 1) * 4)
 			end
 		end,
 	},
 	[Squash.f64()] = {
-		ser = function(buf, pos, xs, n)
+		ser = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				buffer.writef64(buf, pos + (i - 1) * 8, xs[i])
 			end
 		end,
-		des = function(buf, pos, xs, n)
+		des = function(buf: buffer, pos: number, xs: { number }, n: number)
 			for i = 1, n do
 				xs[i] = buffer.readf64(buf, pos + (i - 1) * 8)
 			end
@@ -1901,7 +1895,7 @@ do
 					end
 					setpos(buf, pos)
 
-					local xs = table.create(n)
+					local xs = table.create(n) :: { number }
 					desloop(buf, pos, xs, n)
 					return xs
 				end,
@@ -1954,7 +1948,7 @@ do
 			end,
 
 			des = function(cursor)
-				local xs = table.create(count)
+				local xs: { any } = table.create(count)
 				for i = count, 1, -1 do
 					xs[i] = serdesargs[i].des(cursor)
 				end
@@ -2009,7 +2003,7 @@ do
 			table.sort(optboolProperties)
 		end
 
-		local propSerDes = table.create(propCount)
+		local propSerDes = table.create(propCount) :: { SerDes<any> }
 		for i, prop in properties do
 			propSerDes[i] = (schema :: any)[prop]
 		end
@@ -2025,14 +2019,14 @@ do
 						serdes.ser(cursor, val)
 					end
 
-					local bools = table.create(boolCount + optboolCount) -- oversizing
+					local bools = table.create(boolCount + optboolCount) :: { boolean } -- oversizing
 					for i, prop in boolProperties do
 						local val = (record :: any)[prop]
 						bools[i] = val
 					end
 
 					local actualBoolCount = boolCount
-					local flags = table.create(optboolCount + optCount)
+					local flags = table.create(optboolCount + optCount) :: { boolean }
 					for i, prop in optboolProperties do
 						local val = (record :: any)[prop]
 						if val == nil then
@@ -2394,7 +2388,7 @@ if BrickColor ~= nil then
 	end
 end
 
-local enumitem
+local enumitem: (Enum) -> SerDes<EnumItem>
 if Enum ~= nil then
 	local enumItemCache = {}
 	function Squash.EnumItem(enum: Enum): SerDes<EnumItem>
@@ -2402,16 +2396,14 @@ if Enum ~= nil then
 			return enumItemCache[enum]
 		end
 
-		local sortedItems = enum:GetEnumItems()
-		table.sort(sortedItems, function(a, b)
+		local sortedItems: { EnumItem } = enum:GetEnumItems()
+		table.sort(sortedItems, function(a: EnumItem, b: EnumItem)
 			return a.Value < b.Value
 		end)
 
 		local itemsToIds = {}
-		local idsToItems = table.create(#sortedItems)
 		for i, item in sortedItems do
 			itemsToIds[item] = i
-			idsToItems[i] = item
 		end
 
 		local item: SerDes<EnumItem> = {
@@ -2421,7 +2413,7 @@ if Enum ~= nil then
 
 			des = function(cursor)
 				local itemId = popvlq(cursor)
-				return idsToItems[itemId]
+				return sortedItems[itemId]
 			end,
 		}
 
@@ -2473,9 +2465,9 @@ if CatalogSearchParams ~= nil then
 			end
 			params.AssetTypes = assetTypes
 
-			params.SalesTypeFilter = enumitem(Enum.SalesTypeFilter).des(cursor)
+			params.SalesTypeFilter = enumitem(Enum.SalesTypeFilter).des(cursor) :: Enum.SalesTypeFilter
 			params.CategoryFilter = enumitem(Enum.CatalogCategoryFilter).des(cursor) :: Enum.CatalogCategoryFilter
-			params.SortAggregation = enumitem(Enum.CatalogSortAggregation).des(cursor)
+			params.SortAggregation = enumitem(Enum.CatalogSortAggregation).des(cursor) :: Enum.CatalogSortAggregation
 			params.SortType = enumitem(Enum.CatalogSortType).des(cursor) :: Enum.CatalogSortType
 			params.SearchKeyword = popstr(cursor)
 			params.CreatorName = popstr(cursor)
@@ -2503,9 +2495,8 @@ if CatalogSearchParams ~= nil then
 end
 
 local rotser, rotdes
-local idToRotation, rotationToId
 if CFrame ~= nil then
-	idToRotation = {
+	local idToRotation = {
 		CFrame.Angles(0, 0, 0),
 		CFrame.Angles(math.rad(90), 0, 0),
 		CFrame.Angles(0, math.rad(180), math.rad(180)),
@@ -2532,7 +2523,7 @@ if CFrame ~= nil then
 		CFrame.Angles(math.rad(-90), math.rad(90), 0),
 	}
 
-	rotationToId = {}
+	local rotationToId = {}
 	for i, v in idToRotation do
 		rotationToId[vector.create(v:ToOrientation())] = i
 	end
@@ -2603,7 +2594,7 @@ if CFrame ~= nil then
 	end
 end
 
-local cframe
+local cframe: (SerDes<number>) -> SerDes<CFrame>
 if CFrame ~= nil then
 	local cframeCache = newcache()
 	function Squash.CFrame(positionSerDes: SerDes<number>): SerDes<CFrame>
@@ -2646,7 +2637,7 @@ end
 
 local pushcolor3, popcolor3
 if Color3 ~= nil then
-	function pushcolor3(cursor, color3)
+	function pushcolor3(cursor: Cursor, color3: Color3)
 		pushu1(cursor, color3.B * 255)
 		pushu1(cursor, color3.G * 255)
 		pushu1(cursor, color3.R * 255)
@@ -2670,7 +2661,7 @@ end
 
 local pushcolorsequencekeypoint, popcolorsequencekeypoint
 if ColorSequenceKeypoint ~= nil then
-	function pushcolorsequencekeypoint(cursor, keypoint)
+	function pushcolorsequencekeypoint(cursor: Cursor, keypoint: ColorSequenceKeypoint)
 		pushcolor3(cursor, keypoint.Value)
 		pushu1(cursor, keypoint.Time * 255)
 	end
@@ -2854,7 +2845,7 @@ if NumberRange ~= nil then
 	end
 end
 
-local numbersequencekeypoint
+local numbersequencekeypoint: (SerDes<number>) -> SerDes<NumberSequenceKeypoint>
 if NumberSequenceKeypoint ~= nil then
 	local numberSequenceKeypointCache = newcache()
 	function Squash.NumberSequenceKeypoint(serdes: SerDes<number>): SerDes<NumberSequenceKeypoint>
@@ -2892,7 +2883,8 @@ if NumberSequence ~= nil then
 			return numberSequenceCache[serdes]
 		end
 
-		local pushrealloc, pop = numbersequencekeypoint(serdes).ser, numbersequencekeypoint(serdes).des
+		local codec = numbersequencekeypoint(serdes)
+		local pushrealloc, pop = codec.ser, codec.des
 
 		local numsequence: SerDes<NumberSequence> = {
 			ser = function(cursor, sequence)
@@ -3275,7 +3267,8 @@ if RotationCurveKey ~= nil then
 			return rotationCurveKeyCache[positionSerDes]
 		end
 
-		local pushrealloc, pop = cframe(positionSerDes).ser, cframe(positionSerDes).des
+		local codec = cframe(positionSerDes)
+		local pushrealloc, pop = codec.ser, codec.des
 
 		local rot: SerDes<RotationCurveKey> = {
 			ser = function(cursor, key)

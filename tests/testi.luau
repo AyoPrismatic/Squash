@@ -1,3 +1,7 @@
+--!strict
+--!optimize 2
+
+-- Standalone Luau CLI test. Run from the repository root with luau tests/testi.luau.
 local Squash = require("../src")
 
 local function get(byte: number)
@@ -29,33 +33,17 @@ for b = 1, 8 do
 	local BOUNDARY = 2^(b * 8 - 1)
 	local MAX = 2^(b * 8)
 
-	for i = -BOUNDARY - RANGE, -BOUNDARY + RANGE do
-		local j = ((i - BOUNDARY) % MAX) - BOUNDARY
-
-		serdes.ser(c, i)
-		local v = serdes.des(c)
-		if j ~= v then
-			print(`[SquashTest Integer] {b} | {j} ~= {v}`)
-		end
-	end
-
-	for i = BOUNDARY - RANGE, BOUNDARY + RANGE do
-		local j = ((i - BOUNDARY) % MAX) - BOUNDARY
-
-		serdes.ser(c, i)
-		local v = serdes.des(c)
-		if j ~= v then
-			print(`[SquashTest Integer] {b} | {j} ~= {v}`)
-		end
-	end
-
-	for i = 0 - RANGE, 0 + RANGE do
-		local j = ((i - BOUNDARY) % MAX) - BOUNDARY
-
-		serdes.ser(c, i)
-		local v = serdes.des(c)
-		if j ~= v then
-			print(`[SquashTest Integer] {b} | {j} ~= {v}`)
+	-- Step the offset, since adding one to a 56- or 64-bit boundary can round back to itself.
+	for _, center in { -BOUNDARY, BOUNDARY, 0 } do
+		local step = math.max(1, math.abs(center) / 2^52)
+		for offset = -RANGE, RANGE do
+			local i = center + offset * step
+			local expected = if i < -BOUNDARY then i + MAX elseif i >= BOUNDARY then i - MAX else i
+			serdes.ser(c, i)
+			local actual = serdes.des(c)
+			assert(expected == actual, string.format("i%d: expected %.17g, got %.17g", b * 8, expected, actual))
 		end
 	end
 end
+
+print("Squash integer boundaries passed")

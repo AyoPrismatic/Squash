@@ -1,10 +1,10 @@
 {
     "name": "project",
+    "globIgnorePaths": ["**/testi.luau"],
     "tree": {
         "$className": "DataModel",
         "ReplicatedStorage": {
             "$ignoreUnknownInstances": true,
-            "$path": "tests/shared",
             "Squash": {
                 "$path": "default.project.json"
             }

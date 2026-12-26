@@ -1,4 +1,6 @@
---!nocheck
+--!strict
+--!optimize 2
+
 -- The word-at-a-time VLQ against the byte-at-a-time one it replaced, which is kept below as the
 -- reference: the same bytes (and none past them), buffer sizes, positions, values and errors, for
 -- every length, edge values and arbitrary bytes, interpreted and native. From the repo root:
@@ -13,7 +15,7 @@ local fresh = require("./setup")(process.env.SRC or "src")
 
 local OFFSET_SIZE = 4
 
-local function reserve(cursor, bytes)
+local function reserve(cursor: { buffer }, bytes: number)
 	local buf = cursor[1]
 	local pos = buffer.readu32(buf, 0)
 	if buffer.len(buf) < pos + bytes then
@@ -161,7 +163,7 @@ local function suite(label, S)
 
 	-- Any bytes: every place the number can end (high bits), short data, and what lies below it
 	test(`vlq-perf/{label}/same-reads`, function()
-		local function check(bytes, prefix)
+		local function check(bytes: string, prefix: string)
 			local now = S.frombuffer(buffer.fromstring(prefix .. bytes))
 			local ref = S.frombuffer(buffer.fromstring(prefix .. bytes))
 			local okNow, gotNow = pcall(codec.des, now)

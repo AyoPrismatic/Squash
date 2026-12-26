@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- Short buffers write their length directly when space permits. Encoded bytes and cursor growth are unchanged.
+- Scalar signed reads use the same signed high word as arrays. This fixes a sign error near the positive limits of i56 and i64. Out-of-range i64 writes now wrap the low word consistently with arrays.
+- Base conversion returns an empty string when the input contains no digits in the source alphabet, including when the target alphabet has fewer than two characters. This avoids a nonterminating loop.
+- Enabled strict checks across the tests and fixed the headless test place and standalone integer boundary checks.
+
 ## ayoprismatic/squash 1.0.1
 
 - Faster short string writes and variable-length integer encoding and decoding. The public API and wire format are unchanged.

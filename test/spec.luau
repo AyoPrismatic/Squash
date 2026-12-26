@@ -1,14 +1,17 @@
---!nocheck
+--!strict
+--!optimize 2
+
 -- Squash spec. Run from the repo root: `lune run test/spec` (optional arg: id filter). test/golden.json holds the bytes
 -- of 5.0.0 for the samples below, the fork has to write the same ones and read them (GOLDEN=<src dir of 5.0.0>
--- records it again). The upstream scripts in tests/ need Studio and only warn. Results: test/tests.json.
+-- records it again). Set NATIVE=1 for codegen. Results: test/tests.json.
 
 local fs = require("@lune/fs")
 local process = require("@lune/process")
 local serde = require("@lune/serde")
 local H = require("./harness")
 local roblox = H.reflect()
-local test, known, eq, deepEq, throws = H.test, H.known, H.eq, H.deepEq, H.throws
+local test, eq, deepEq, throws = H.test, H.eq, H.deepEq, H.throws
+H.options.codegenEnabled = process.env.NATIVE ~= nil
 local fresh = require("./setup")(process.env.GOLDEN or process.env.SRC or "src")
 local S = fresh()
 local g, Enum = H.globals, roblox.Enum
@@ -29,8 +32,8 @@ end
 
 -- Same bytes as 5.0.0 ---------------------------------------------------------------------------------
 
-local samples = {}
-local function sample(name, codec, value)
+local samples: { { name: string, codec: any, value: any } } = {}
+local function sample(name: string, codec: any, value: any)
 	table.insert(samples, { name = name, codec = codec, value = value })
 end
 do
@@ -256,6 +259,36 @@ test("bug/large-u64", function()
 	end
 end)
 
+test("numbers/signed-high-word", function()
+	-- The sign belongs to the stored high word, before the sum rounds to a Luau number.
+	for _, width in { 3, 5, 6, 7, 8 } do
+		local signed = S[`i{width * 8}`]()
+		local grouped = S.array(signed, 1)
+		for _, high in { 0, 127, 128, 255 } do
+			for _, low in { 0, 1, 127, 255 } do
+				local bytes = buffer.fromstring(string.rep(string.char(low), width - 1) .. string.char(high))
+				local decoded = signed.des(S.frombuffer(bytes))
+				eq(decoded, grouped.des(S.frombuffer(bytes))[1])
+				if high == 127 and low == 255 then
+					eq(decoded, 2 ^ (width * 8 - 1) - 1)
+				end
+			end
+		end
+	end
+end)
+
+test("numbers/signed-wrap", function()
+	local signed = S.i64()
+	eq(transfer(signed, -1.5), -1)
+	eq(transfer(signed, 1.5), 1)
+	for _, value in { -2 ^ 63 - 2048, -2 ^ 63, 2 ^ 63 - 1024, 2 ^ 63 + 2048 } do
+		local scalar = encode(signed, value)
+		local grouped = encode(S.array(signed, 1), { value })
+		eq(hex(scalar), hex(grouped))
+		eq(signed.des(scalar), if value < -2 ^ 63 then value + 2 ^ 64 elseif value >= 2 ^ 63 then value - 2 ^ 64 else value)
+	end
+end)
+
 test("bug/wide-ranges", function()
 	for _, case in { { -2 ^ 53, 2 ^ 53 }, { -2 ^ 54, 2 ^ 53 }, { -2 ^ 62, 2 ^ 62 }, { 1, 2 ^ 55 } } do
 		local range = S.range(case[1], case[2])
@@ -360,7 +393,7 @@ test("bug/fixed-maps-with-another-size", function()
 end)
 
 test("print/large-cursor", function()
-	local printed
+	local printed = ""
 	g.print = function(text)
 		printed = text
 	end
@@ -431,7 +464,7 @@ end)
 
 test("bug/codecs-are-freed", function()
 	local squash = fresh()
-	local weak = setmetatable({}, { __mode = "k" })
+	local weak = setmetatable({} :: { [any]: boolean }, { __mode = "k" })
 	for i = 1, 50 do
 		local custom = { ser = function() end, des = function() end }
 		for _, codec in
@@ -469,7 +502,7 @@ end)
 -- arrays and vectors write numbers without the cursor functions, the bytes have to be the same
 test("numbers/grouped-like-alone", function()
 	for _, name in { "u8", "u16", "u24", "u32", "u40", "u48", "u56", "u64", "i8", "i16", "i24", "i32", "i40", "i48", "i56", "i64", "f32", "f64" } do
-		local codec, size = S[name](), tonumber(string.sub(name, 2))
+		local codec, size = S[name](), assert(tonumber(string.sub(name, 2)))
 		local kind = string.sub(name, 1, 1)
 		local list = { 0, 1, 2, 100, 127 }
 		if kind ~= "f" then
@@ -517,6 +550,45 @@ test("strings/length-prefix", function()
 	end
 end)
 
+test("buffers/length-prefix", function()
+	local codec, u8 = S.buffer(), S.u8()
+	for n, prefix in { [0] = "\0", [1] = "\1", [127] = "\127", [128] = "\0\129", [16383] = "\127\255", [16384] = "\0\128\129" } do
+		local text = string.rep("\255", n)
+		local payload = buffer.fromstring(text)
+		for _, size in { 0, n + 1, n + 1 + #prefix, n + 64 } do
+			local cursor = S.cursor(size)
+			u8.ser(cursor, 42)
+			codec.ser(cursor, payload)
+			local expectedCapacity = size + 4
+			while expectedCapacity < 5 + n + #prefix do
+				expectedCapacity *= 2
+			end
+			eq(buffer.len(cursor[1]), expectedCapacity)
+			eq(buffer.tostring(S.tobuffer(cursor)), "*" .. text .. prefix)
+			eq(buffer.tostring(codec.des(cursor)), text)
+			eq(u8.des(cursor), 42)
+			eq(S.getpos(cursor[1]), 4)
+		end
+	end
+end)
+
+test("buffers/fixed-and-truncated", function()
+	local cursor = S.cursor(1)
+	local fixed = S.buffer(2)
+	fixed.ser(cursor, buffer.fromstring("abc"))
+	eq(buffer.tostring(S.tobuffer(cursor)), "ab")
+	eq(buffer.tostring(fixed.des(cursor)), "ab")
+	throws(function()
+		fixed.ser(cursor, buffer.fromstring("a"))
+	end)
+	eq(S.getpos(cursor[1]), 4)
+	local short = S.frombuffer(buffer.fromstring("ab\3"))
+	throws(function()
+		S.buffer().des(short)
+	end, "cursor")
+	eq(S.getpos(short[1]), 6)
+end)
+
 test("strings/truncated", function()
 	local cursor = S.frombuffer(buffer.fromstring("ab\3"))
 	throws(function()
@@ -531,6 +603,11 @@ test("strings/convert", function()
 	eq(s.convert("0", s.decimal, s.binary), "0")
 	eq(s.convert("000", s.decimal, s.hexadecimal), "0")
 	eq(s.convert("", s.decimal, s.hexadecimal), "")
+	eq(s.convert("", s.decimal, ""), "")
+	eq(s.convert("?", s.decimal, "x"), "")
+	throws(function()
+		s.convert("1", s.decimal, "x")
+	end, "outAlphabet")
 	eq(s.convert("007", s.decimal, s.decimal), "7")
 	eq(s.convert("1?2", s.decimal, s.hexadecimal), "C", "characters outside of the alphabet are skipped")
 	eq(s.convert("340282366920938463463374607431768211456", s.decimal, s.hexadecimal), "100000000000000000000000000000000")
@@ -553,7 +630,7 @@ test("fuzz/nested-codecs", function()
 	for seed = 1, 300 do
 		math.randomseed(seed)
 		local rnd = math.random
-		local function make(depth)
+		local function make(depth: number): (any, any)
 			local kind = rnd(1, if depth > 2 then 5 else 10)
 			if kind == 1 then
 				return S.u8(), rnd(0, 255)

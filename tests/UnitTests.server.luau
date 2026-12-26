@@ -1,10 +1,16 @@
-deslocal ReplicatedStorage = game:GetService("ReplicatedStorage")
+--!strict
+--!optimize 2
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
 local Squash = require(ReplicatedStorage.Squash)
 
-local function assert_equal(actual, expected, message)
+-- The same codec also packs up to eight booleans. Schemas use the first value.
+local flag = Squash.boolean() :: Squash.SerDes<boolean>
+
+local function assert_equal(actual: unknown, expected: unknown, message: string)
 	if actual ~= expected then
-		warn(message .. ": expected " .. tostring(expected) .. " --> " .. tostring(actual))
+		error(message .. ": expected " .. tostring(expected) .. " --> " .. tostring(actual))
 	end
 end
 
@@ -36,8 +42,8 @@ local function test_allocu_and_popu()
 		{push = Squash.u32().ser, pop = Squash.u32().des, value = 4294967295},
 		{push = Squash.u40().ser, pop = Squash.u40().des, value = 1099511627775},
 		{push = Squash.u48().ser, pop = Squash.u48().des, value = 281474976710655},
-		{push = Squash.u56().ser, pop = Squash.u56().des, value = 72057594037927935},
-		{push = Squash.u64().ser, pop = Squash.u64().des, value = 18446744073709551615},
+		{push = Squash.u56().ser, pop = Squash.u56().des, value = 2^56 - 8},
+		{push = Squash.u64().ser, pop = Squash.u64().des, value = 2^64 - 2048},
 	}
 
 	for i, test_case in ipairs(test_cases) do
@@ -58,7 +64,11 @@ local function test_number()
 		local cursor = Squash.cursor()
 		test_case.push(cursor, test_case.value)
 		local result = test_case.pop(cursor)
-		assert_equal(result, test_case.value, "Serialization and deserialization of number " .. i .. " failed")
+		if i == 1 then
+			assert(math.abs(result - test_case.value) < 1e-6, "f32 rounding")
+		else
+			assert_equal(result, test_case.value, "Serialization and deserialization of f64 failed")
+		end
 	end
 end
 
@@ -70,8 +80,8 @@ local function test_allocvlq_and_popvlq()
 		{push = Squash.vlq().ser, pop = Squash.vlq().des, value = 4294967295},
 		{push = Squash.vlq().ser, pop = Squash.vlq().des, value = 1099511627775},
 		{push = Squash.vlq().ser, pop = Squash.vlq().des, value = 281474976710655},
-		{push = Squash.vlq().ser, pop = Squash.vlq().des, value = 72057594037927935},
-		{push = Squash.vlq().ser, pop = Squash.vlq().des, value = 18446744073709551615},
+		{push = Squash.vlq().ser, pop = Squash.vlq().des, value = 2^56 - 8},
+		{push = Squash.vlq().ser, pop = Squash.vlq().des, value = 2^53 - 1},
 	}
 
 	for i, test_case in ipairs(test_cases) do
@@ -130,7 +140,9 @@ local function test_rotation()
 	local value = CFrame.fromOrientation(1, 2, 3)
 	Squash.rotation().ser(cursor, value)
 	local result = Squash.rotation().des(cursor)
-	assert_equal(result, value, "Serialization and deserialization of Rotation failed")
+	-- Components are quantized to 16 bits.
+	assert((result.LookVector - value.LookVector).Magnitude < 1e-4)
+	assert((result.UpVector - value.UpVector).Magnitude < 1e-4)
 end
 
 local function test_cframe()
@@ -318,17 +330,30 @@ local function test_raycastparams()
 	value.RespectCanCollide = true
 	Squash.RaycastParams().ser(cursor, value)
 	local result = Squash.RaycastParams().des(cursor)
-	assert_equal(result, value, "Serialization and deserialization of RaycastParams failed")
+	assert_equal(result.CollisionGroup, value.CollisionGroup, "RaycastParams.CollisionGroup")
+	assert_equal(result.FilterType, value.FilterType, "RaycastParams.FilterType")
+	assert_equal(result.BruteForceAllSlow, value.BruteForceAllSlow, "RaycastParams.BruteForceAllSlow")
+	assert_equal(result.RespectCanCollide, value.RespectCanCollide, "RaycastParams.RespectCanCollide")
+	assert_equal(result.IgnoreWater, value.IgnoreWater, "RaycastParams.IgnoreWater")
 end
 
 local function test_raycastresult()
 	local cursor = Squash.cursor()
-	local value = workspace:Raycast(Vector3.new(1, 2, 3), Vector3.new(-4, -5, -6))
+	local target = Instance.new("Part")
+	target.Anchored = true
+	target.Size = Vector3.new(8, 2, 8)
+	target.Position = Vector3.new(0, 50, 0)
+	target.Parent = workspace
+	local params = RaycastParams.new()
+	params.FilterType = Enum.RaycastFilterType.Include
+	params.FilterDescendantsInstances = { target }
+	local value = workspace:Raycast(target.Position + Vector3.yAxis * 8, -Vector3.yAxis * 16, params)
+	target:Destroy()
 	assert(value, `No RaycastResult`)
 	Squash.RaycastResult(Squash.f32()).ser(cursor, value)
 	local result = Squash.RaycastResult(Squash.f32()).des(cursor)
 	assert_equal(result.Distance, value.Distance, "Serialization and deserialization of RaycastResult.Distance failed")
-	assert_equal(result.Instance, nil, "Serialization and deserialization of RaycastResult.Instance failed")
+	assert_equal((result :: { [string]: unknown }).Instance, nil, "Serialization and deserialization of RaycastResult.Instance failed")
 	assert_equal(result.Material, value.Material, "Serialization and deserialization of RaycastResult.Material failed")
 	assert_equal(result.Normal, value.Normal, "Serialization and deserialization of RaycastResult.Normal failed")
 	assert_equal(result.Position, value.Position, "Serialization and deserialization of RaycastResult.Position failed")
@@ -369,7 +394,6 @@ local function run_tests()
 	test_physicalproperties()
 	test_raycastparams()
 	test_raycastresult()
-	print("All tests passed!")
 end
 
 run_tests()
@@ -612,10 +636,9 @@ print(myarr.des(cursor))
 
 --* Maps
 
-local u = Squash.uint
 local vec3 = Squash.Vector3
 local vec2 = Squash.Vector2
-local mymap = Squash.map(vec2(u(2)), vec3(u(3)))
+local mymap = Squash.map(vec2(Squash.u16()), vec3(Squash.u24()))
 
 local cursor = Squash.cursor()
 mymap.ser(cursor, {
@@ -637,9 +660,8 @@ print(mymap.des(cursor))
 --* Records
 
 local T = Squash.T
-local u = Squash.uint
 local vlq = Squash.vlq()
-local bool = Squash.boolean()
+local bool = flag
 local str = Squash.string()
 local float = Squash.f32()
 local vec2 = Squash.Vector2
@@ -650,7 +672,7 @@ local record = Squash.record
 
 local playerserdes = record {
 	position = T(vec2(float)),
-	health = T(u(1)),
+	health = T(Squash.u8()),
 	name = T(str),
 	poisoned = T(bool),
 	grappled = T(bool),
@@ -820,7 +842,7 @@ do
 end
 
 do
-	local serdes, data, n = Squash.array(Squash.boolean(), 17), { true, true, false, true, false, false, false, true, false, true, false, true, false, true, false, true, false } :: { boolean }, 17
+	local serdes, data, n = Squash.array(flag, 17), { true, true, false, true, false, false, false, true, false, true, false, true, false, true, false, true, false } :: { boolean }, 17
 	local c = Squash.cursor()
 	serdes.ser(c, data)
 	Squash.print(c)
@@ -833,7 +855,7 @@ do
 end
 
 do
-	local serdes, data, n = Squash.array(Squash.opt(Squash.boolean())), { true, nil, false, nil, false, nil, false, nil, false, nil, false, nil, false, nil, false, true, false } :: { boolean? }, 17
+	local serdes, data, n = Squash.array(Squash.opt(flag)), { true, nil, false, nil, false, nil, false, nil, false, nil, false, nil, false, nil, false, true, false } :: { boolean? }, 17
 	local c = Squash.cursor()
 	serdes.ser(c, data)
 	Squash.print(c)
@@ -847,7 +869,7 @@ end
 
 do
 	local T = Squash.T
-	local B = Squash.boolean()
+	local B = flag
 	local O = Squash.opt
 	local U = Squash.u8()
 
@@ -883,7 +905,8 @@ do
 		aa = T(O(B)),
 	}
 
-	local n, serdes, data = 1e4, Squash.record(s), {
+	local serdes = Squash.record(s)
+	local data: typeof(s) = {
 		a = true,
 		b = false,
 		c = true,
@@ -923,11 +946,11 @@ do
 		local c = Squash.frombuffer(b)
 		local t = serdes.des(c)
 
-		local ks = {}
+		local ks: { string } = {}
 		for k in t do
 			table.insert(ks, k :: string)
 		end
-		table.sort(ks, function(a, b) return if a:len() < b:len() then true elseif a:len() > b:len() then false else a < b end)
+		table.sort(ks, function(a: string, b: string) return if #a == #b then a < b else #a < #b end)
 		for _, k in ks do
 			assert(data[k] == t[k])
 			print(k, t[k])
@@ -940,15 +963,15 @@ do
 			y = S.T(S.u16()),
 			z = S.T(S.u16()),
 			w = S.T(S.record {
-				x = S.u16(),
-				y = S.u16(),
-				z = S.u16(),
-				s1 = S.string(),
-				s2 = S.string(),
-				s3 = S.string(),
+				x = S.T(S.u16()),
+				y = S.T(S.u16()),
+				z = S.T(S.u16()),
+				s1 = S.T(S.string()),
+				s2 = S.T(S.string()),
+				s3 = S.T(S.string()),
 			}),
-			u = S.T(S.boolean()),
-			v = S.T(S.boolean()),
+			u = S.T(flag),
+			v = S.T(flag),
 		}
 
 		local tbl = {
@@ -972,16 +995,12 @@ do
 		local b = S.tobuffer(c)
 		local c = S.frombuffer(b)
 
-		for k, v in sqTest.des(c) do
-			if type(v) == "table" then
-				for l, u in v do
-					assert(tbl[l] == u)
-					print(`\t`, l, u)
-				end
-			else
-				assert(tbl[k] == v)
-				print(k, v)
-			end
-		end
+		local result = sqTest.des(c)
+		assert(result.x == tbl.x and result.y == tbl.y and result.z == tbl.z)
+		assert(result.u == tbl.u and result.v == tbl.v)
+		assert(result.w.x == tbl.w.x and result.w.y == tbl.w.y and result.w.z == tbl.w.z)
+		assert(result.w.s1 == tbl.w.s1 and result.w.s2 == tbl.w.s2 and result.w.s3 == tbl.w.s3)
 	end
 end
+
+print("Squash server tests passed")

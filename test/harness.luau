@@ -1,4 +1,6 @@
---!nocheck
+--!strict
+--!optimize 2
+
 -- Offline stand-in for the Roblox runtime, used by the specs and benches next to it.
 -- Runs on Lune (real Luau): `lune run test/spec`.
 --
@@ -11,11 +13,21 @@ local luau = require("@lune/luau")
 local process = require("@lune/process")
 local serde = require("@lune/serde")
 
-local H = {}
+local H = { localPlayer = nil :: any }
 
 -- Scheduler -------------------------------------------------------------------
 
-local S = { now = 0, errors = {}, warnings = {}, deferred = {}, timers = {}, seq = 0 }
+type Callback = (...any) -> ...any
+type Pending = { [number]: any, n: number, thread: thread, cancelled: boolean? }
+type Timer = Pending & { at: number, seq: number, start: number? }
+local S = {
+	now = 0,
+	errors = {} :: { string },
+	warnings = {} :: { string },
+	deferred = {} :: { Pending },
+	timers = {} :: { Timer },
+	seq = 0,
+}
 H.scheduler = S
 
 local function resume(thread, ...)
@@ -25,7 +37,7 @@ local function resume(thread, ...)
 	end
 end
 
-local function toThread(fn)
+local function toThread(fn: thread | Callback): thread
 	if type(fn) == "thread" then
 		return fn
 	end
@@ -52,9 +64,9 @@ local function flush()
 end
 H.flush = flush
 
-local function addTimer(dt, thread, isWait, ...)
+local function addTimer(dt: number?, thread: thread, isWait: boolean, ...: any)
 	S.seq += 1
-	local timer = table.pack(...)
+	local timer = table.pack(...) :: Timer
 	timer.at, timer.seq, timer.thread = S.now + math.max(dt or 0, 0), S.seq, thread
 	timer.start = if isWait then S.now else nil
 	table.insert(S.timers, timer)
@@ -76,13 +88,14 @@ function H.step(dt: number?)
 		fireFrame("PreRender", dt)
 		fireFrame("RenderStepped", dt)
 	end
-	local due = {}
+	local due: { Timer } = {}
 	for i = #S.timers, 1, -1 do
 		if S.timers[i].at <= S.now then
-			table.insert(due, table.remove(S.timers, i))
+			table.insert(due, S.timers[i])
+			table.remove(S.timers, i)
 		end
 	end
-	table.sort(due, function(a, b)
+	table.sort(due, function(a: Timer, b: Timer)
 		if a.at ~= b.at then
 			return a.at < b.at
 		end
@@ -118,7 +131,7 @@ end
 
 function task.defer(fn, ...)
 	local thread = toThread(fn)
-	local item = table.pack(...)
+	local item = table.pack(...) :: Pending
 	item.thread = thread
 	table.insert(S.deferred, item)
 	return thread
@@ -130,7 +143,7 @@ function task.delay(dt, fn, ...)
 	return thread
 end
 
-function task.wait(dt)
+function task.wait(dt: number?)
 	addTimer(dt, coroutine.running(), true)
 	return coroutine.yield()
 end
@@ -171,7 +184,7 @@ end
 
 local RBXSignal = {}
 RBXSignal.__index = RBXSignal
-function RBXSignal:Connect(fn)
+function RBXSignal:Connect(fn: Callback)
 	assert(type(fn) == "function", "Attempt to connect failed: Passed value is not a function")
 	local connection = H.setType({ Connected = true, fn = fn }, "RBXScriptConnection")
 	local list = self.list
@@ -192,7 +205,7 @@ function RBXSignal:Connect(fn)
 end
 RBXSignal.ConnectParallel = RBXSignal.Connect
 function RBXSignal:Once(fn)
-	local connection
+	local connection: { Disconnect: (any) -> () }
 	connection = self:Connect(function(...)
 		connection:Disconnect()
 		fn(...)
@@ -211,7 +224,7 @@ end
 function H.signal()
 	return H.setType(setmetatable({ list = {} }, RBXSignal), "RBXScriptSignal")
 end
-function H.fire(signal, ...)
+function H.fire(signal: { list: { { Connected: boolean, fn: Callback } } }, ...)
 	for _, connection in table.clone(signal.list) do
 		if connection.Connected then
 			task.spawn(connection.fn, ...)
@@ -222,7 +235,11 @@ end
 -- Instances -------------------------------------------------------------------
 
 -- class -> { super, events, props }
-local classes = {
+-- Mock instances are userdata proxies. Properties, services and module exports
+-- are registered at runtime by the package under test.
+type Properties = { [string]: any }
+type Class = { super: string?, events: { string }, props: Properties }
+local classes: { [string]: Class } = {
 	Instance = {
 		events = {
 			"ChildAdded",
@@ -238,7 +255,7 @@ local classes = {
 	},
 }
 H.classes = classes
-function H.class(name, super, events, props)
+function H.class(name: string, super: string?, events: { string }?, props: Properties?)
 	classes[name] = { super = super or "Instance", events = events or {}, props = props or {} }
 end
 H.class("LuaSourceContainer")
@@ -256,8 +273,8 @@ H.methods = methods
 -- Instances are userdata like in the engine (Vide checks that). Their state lives in their
 -- own metatable: a weak-keyed table would keep every instance alive, because its values
 -- point back at the keys.
-local data = setmetatable({}, {
-	__index = function(_, inst)
+local data = setmetatable({} :: { [any]: Properties }, {
+	__index = function(_, inst: any)
 		return getmetatable(inst).data
 	end,
 })
@@ -265,10 +282,13 @@ H.data = data
 
 -- Off by default. H.reflect() turns on Lune's reflection database: every real class, its
 -- default property values, and errors for properties that don't exist.
-local reflection
-local lookups = {} -- [class][property] = { default, exists }, the database is slow
-local function lookup(class, property)
-	local name = class
+type ClassInfo = { Superclass: string?, Properties: Properties, DefaultProperties: Properties }
+type Reflection = { GetClass: (self: Reflection, class: string) -> ClassInfo? }
+local reflection: Reflection?
+local lookups: { [string]: { [string]: { any } } } = {} -- [class][property] = { default, exists }, the database is slow
+local function lookup(class: string, property: string): (any, boolean)
+	local reflection = assert(reflection)
+	local name: string? = class
 	while name do
 		local info = reflection:GetClass(name)
 		if not info then
@@ -286,8 +306,8 @@ local function lookup(class, property)
 	return nil, false
 end
 
-local function reflected(class, property)
-	local known = lookups[class] or {}
+local function reflected(class: string, property: string)
+	local known: { [string]: { any } } = lookups[class] or {}
 	lookups[class] = known
 	if not known[property] then
 		known[property] = { lookup(class, property) }
@@ -295,7 +315,7 @@ local function reflected(class, property)
 	return known[property][1], known[property][2]
 end
 
-local function superOf(class)
+local function superOf(class: string): string?
 	if class == "Instance" then
 		return nil
 	end
@@ -306,7 +326,7 @@ local function superOf(class)
 	return info and info.Superclass or "Instance"
 end
 
-local function isA(class, target)
+local function isA(class: string?, target: string)
 	while class do
 		if class == target then
 			return true
@@ -316,7 +336,7 @@ local function isA(class, target)
 	return false
 end
 
-local function findEvent(class, name)
+local function findEvent(class: string?, name: string)
 	while class do
 		local info = classes[class]
 		if info and table.find(info.events, name) then
@@ -328,7 +348,7 @@ local function findEvent(class, name)
 end
 
 local meta = {}
-function meta.__index(self, key)
+function meta.__index(self, key: string)
 	local d = data[self]
 	if key == "Parent" then
 		return d.parent
@@ -409,7 +429,7 @@ local function setParent(self, parent)
 	end
 end
 
-function meta.__newindex(self, key, value)
+function meta.__newindex(self, key: string, value: any)
 	if key == "Parent" then
 		return setParent(self, value)
 	end
@@ -438,19 +458,19 @@ function meta.__tostring(self)
 	return data[self].props.Name
 end
 
-function H.instance(class, name, parent, props)
+function H.instance(class: string, name: string?, parent: any?, props: Properties?): any
 	local self = newproxy(true)
 	local own = getmetatable(self)
 	own.__index, own.__newindex, own.__tostring = meta.__index, meta.__newindex, meta.__tostring
 	local d = {
 		class = class,
-		props = { Name = name or class, ClassName = class },
+		props = { Name = name or class, ClassName = class } :: Properties,
 		children = {},
 		events = {},
 		attributes = {},
 		tags = {},
 	}
-	local c = class
+	local c: string? = class
 	while c do
 		for key, value in if classes[c] then classes[c].props else {} do
 			if d.props[key] == nil then
@@ -484,8 +504,8 @@ end
 function methods:GetChildren()
 	return table.clone(data[self].children)
 end
-function methods:GetDescendants()
-	local out = {}
+function methods:GetDescendants(): { any }
+	local out: { any } = {}
 	local function walk(inst)
 		for _, child in data[inst].children do
 			table.insert(out, child)
@@ -495,7 +515,7 @@ function methods:GetDescendants()
 	walk(self)
 	return out
 end
-function methods:FindFirstChild(name, recursive)
+function methods:FindFirstChild(name: string, recursive: boolean?): any
 	for _, child in if recursive then self:GetDescendants() else data[self].children do
 		if data[child].props.Name == name then
 			return child
@@ -540,7 +560,7 @@ function methods:FindFirstAncestorWhichIsA(class)
 	end
 	return a
 end
-function methods:WaitForChild(name, timeout)
+function methods:WaitForChild(name: string, timeout: number?): any
 	local start = S.now
 	while true do
 		local child = self:FindFirstChild(name)
@@ -640,10 +660,10 @@ end
 
 H.class("DataModel", nil, { "Close" })
 H.game = H.instance("DataModel", "Game")
-local services = {}
+local services: Properties = {}
 H.services = services
 -- Register a fake service: `m` holds methods (called with self), `events` engine signals.
-function H.service(name, events, m, props)
+function H.service(name: string, events: { string }?, m: Properties?, props: Properties?)
 	H.class(name, nil, events)
 	local service = H.instance(name, name, H.game, props)
 	data[service].methods = m
@@ -651,7 +671,7 @@ function H.service(name, events, m, props)
 	return service
 end
 data[H.game].methods = {
-	GetService = function(_, name)
+	GetService = function(_, name: string)
 		return services[name] or error(`'{name}' is not a valid Service name (harness)`, 2)
 	end,
 	BindToClose = function(_, fn)
@@ -691,7 +711,7 @@ H.service(
 H.remoteLog = {}
 local function serialize(...)
 	local packed = table.pack(...)
-	local function copy(v)
+	local function copy(v: any): any
 		if type(v) == "function" then
 			return nil
 		elseif type(v) ~= "table" or types[v] then
@@ -708,7 +728,7 @@ local function serialize(...)
 	end
 	return packed
 end
-local function deliver(remote, player, ...)
+local function deliver(remote: any, player: any, ...)
 	local args = serialize(...)
 	table.insert(H.remoteLog, { remote = remote, player = player, args = args })
 	if player == nil or player == H.localPlayer then
@@ -779,7 +799,8 @@ H.service("Workspace")
 -- Real classes and datatypes (Vector3, UDim2, Enum, ...) as globals of the loaded modules.
 function H.reflect()
 	local roblox = require("@lune/roblox")
-	local database, classInfo = roblox.getReflectionDatabase(), {}
+	local database = roblox.getReflectionDatabase()
+	local classInfo: { [string]: ClassInfo | false } = {}
 	reflection = {
 		GetClass = function(_, class)
 			if classInfo[class] == nil then
@@ -788,7 +809,7 @@ function H.reflect()
 			return classInfo[class] or nil
 		end,
 	}
-	for name, value in roblox do
+	for name, value in roblox :: Properties do
 		if name ~= "Instance" and type(value) ~= "function" then
 			H.globals[name] = value
 		end
@@ -819,17 +840,17 @@ function H.reflect()
 			},
 			TextBox = { "FocusLost", "Focused", "ReturnPressedFromOnScreenKeyboard" },
 			UIDragDetector = { "DragStart", "DragContinue", "DragEnd" },
-		}
+		} :: { [string]: { string } }
 	do
-		classes[class] = { super = reflection:GetClass(class).Superclass, events = events, props = {} }
+		classes[class] = { super = assert(reflection:GetClass(class)).Superclass, events = events, props = {} }
 	end
-	return roblox
+	return roblox :: Properties
 end
 
 -- Module loading --------------------------------------------------------------
 
 
-H.options = { optimizationLevel = 2, codegenEnabled = false }
+H.options = { optimizationLevel = 2, codegenEnabled = false, maxSteps = nil :: number? }
 local debug_ = table.clone(debug)
 function debug_.profilebegin() end
 function debug_.profileend() end
@@ -847,9 +868,9 @@ H.globals = {
 		end
 		table.insert(S.warnings, table.concat(parts, " "))
 	end,
-}
+} :: Properties
 
-local function resolve(from, path)
+local function resolve(from: any, path: string)
 	local parts = string.split(path, "/")
 	local first = table.remove(parts, 1)
 	local node
@@ -872,13 +893,13 @@ end
 
 -- Runs the module's source with the fake globals in scope as locals, so builtins keep
 -- their fast paths (a custom environment would turn those off and distort benches).
-function H.require(node)
+function H.require(node: any): any
 	local entry = data[node].moduleCache
 	if entry then
 		assert(entry.done, "Requested module was required recursively")
 		return entry.value
 	end
-	local source = data[node].moduleSource
+	local source: (string | ((any) -> any))? = data[node].moduleSource
 	if not source then
 		error(`harness: {tostring(node)} is not a loaded ModuleScript`, 2)
 	end
@@ -888,7 +909,7 @@ function H.require(node)
 		entry.value = source(node)
 	else
 		local names = { "script", "require" }
-		local values = {
+		local values: { any } = {
 			node,
 			function(target)
 				return H.require(if type(target) == "string" then resolve(node, target) else target)
@@ -898,7 +919,16 @@ function H.require(node)
 			table.insert(names, name)
 			table.insert(values, value)
 		end
-		local code = `local {table.concat(names, ",")}=... {source}`
+		-- Keep compiler directives ahead of the injected globals, including --!native.
+		local start = 1
+		while string.sub(source, start, start + 2) == "--!" do
+			local eol = string.find(source, "\n", start, true)
+			if not eol then
+				break
+			end
+			start = eol + 1
+		end
+		local code = `{string.sub(source, 1, start - 1)}local {table.concat(names, ",")}=... {string.sub(source, start)}`
 		local bytecode = luau.compile(code, { optimizationLevel = H.options.optimizationLevel, debugLevel = 1 })
 		local chunk = luau.load(bytecode, { debugName = node.Name, codegenEnabled = H.options.codegenEnabled })
 		entry.value = chunk(table.unpack(values))
@@ -916,7 +946,8 @@ end
 
 -- Reads a file or folder the way Rojo maps it (init files, default.project.json with a
 -- plain $path). File reads yield to Lune, so do this outside of tests, then H.build copies.
-function H.load(path)
+type ModuleSpec = { source: string?, children: { [string]: ModuleSpec } }
+function H.load(path: string): ModuleSpec
 	if fs.isFile(path) then
 		return { source = fs.readFile(path), children = {} }
 	end
@@ -924,7 +955,7 @@ function H.load(path)
 		local project = serde.decode("json", fs.readFile(`{path}/default.project.json`))
 		return H.load(`{path}/{project.tree["$path"]}`)
 	end
-	local spec = { children = {} }
+	local spec: ModuleSpec = { children = {} }
 	for _, file in fs.readDir(path) do
 		local full = `{path}/{file}`
 		if fs.isDir(full) then
@@ -942,7 +973,7 @@ function H.load(path)
 end
 
 -- A fresh instance tree (with its own module cache) from H.load's result.
-function H.build(spec, name, parent)
+function H.build(spec: ModuleSpec, name: string, parent: any?)
 	local node = if spec.source then H.module(name, parent, spec.source) else H.instance("Folder", name, parent)
 	for childName, child in spec.children do
 		H.build(child, childName, node)
@@ -956,7 +987,7 @@ end
 
 -- Tests -----------------------------------------------------------------------
 
-local results = {}
+local results: { { id: string, status: string, note: string? } } = {}
 local seen = {}
 local filter = process.args[1]
 H.filtered = filter ~= nil
@@ -972,14 +1003,14 @@ function H.takeErrors()
 	return errors
 end
 
-local function runTest(fn)
+local function runTest(fn: () -> ()): string?
 	H.reset()
-	local finished, failure = false, nil
+	local finished, failure: string? = false, nil
 	local thread = coroutine.create(function()
-		local ok, err = xpcall(fn, function(e)
-			return `{tostring(e)}\n{debug.traceback(nil, 2)}`
+		xpcall(fn, function(e)
+			failure = `{tostring(e)}\n{debug.traceback(nil, 2)}`
 		end)
-		finished, failure = true, if ok then nil else err
+		finished = true
 	end)
 	local ok, err = coroutine.resume(thread)
 	local steps = 0
@@ -988,17 +1019,17 @@ local function runTest(fn)
 		H.step()
 	end
 	if not ok then
-		failure = err
+		failure = tostring(err)
 	elseif not finished then
 		failure = "test never finished (thread yielded forever or was cancelled)"
 	end
 	if #S.errors > 0 then
-		failure = `{if failure then failure .. "\nalso " else ""}unexpected error in a scheduled thread: {S.errors[1]}`
+		failure = `{if failure then tostring(failure) .. "\nalso " else ""}unexpected error in a scheduled thread: {S.errors[1]}`
 	end
 	return failure
 end
 
-local function record(id, status, note)
+local function record(id: string, status: string, note: string?)
 	assert(not seen[id], `duplicate test id {id}`)
 	seen[id] = true
 	table.insert(results, { id = id, status = status, note = note })
@@ -1007,7 +1038,7 @@ local function record(id, status, note)
 	end
 end
 
-function H.test(id, fn)
+function H.test(id: string, fn: () -> ())
 	if filter and not string.find(id, filter, 1, true) then
 		return
 	end
@@ -1017,7 +1048,7 @@ end
 
 -- A test that documents an existing bug: it must fail, and turns red once it passes,
 -- so it gets promoted to H.test together with the fix.
-function H.known(id, reason, fn)
+function H.known(id: string, reason: string, fn: () -> ())
 	if filter and not string.find(id, filter, 1, true) then
 		return
 	end
@@ -1057,14 +1088,14 @@ function H.testkit(file, args)
 	record(`upstream/{file} exits cleanly ({count} cases)`, if run.ok and count > 0 then "pass" else "fail", if run.ok then nil else output)
 end
 
-function H.eq(actual, expected, label)
+function H.eq(actual: unknown, expected: unknown, label: string?)
 	if actual ~= expected then
 		error(`{label or "value"}: expected {tostring(expected)}, got {tostring(actual)}`, 2)
 	end
 end
 
-function H.deepEq(actual, expected, label)
-	local function same(a, b)
+function H.deepEq(actual: unknown, expected: unknown, label: string?)
+	local function same(a: any, b: any): boolean
 		if a == b or (a ~= a and b ~= b) then
 			return true
 		end
@@ -1092,7 +1123,7 @@ function H.deepEq(actual, expected, label)
 	end
 end
 
-function H.throws(fn, pattern)
+function H.throws(fn: () -> (), pattern: string?)
 	local ok, err = pcall(fn)
 	if ok then
 		error("expected an error", 2)
@@ -1104,8 +1135,8 @@ function H.throws(fn, pattern)
 end
 
 -- Prints totals, writes every result by test id to `jsonPath`, exits 1 on failures.
-function H.finish(jsonPath)
-	local counts = { pass = 0, fail = 0, known_failure = 0 }
+function H.finish(jsonPath: string?)
+	local counts: { [string]: number } = { pass = 0, fail = 0, known_failure = 0 }
 	local lines = {}
 	for _, result in results do
 		counts[result.status] += 1
@@ -1142,26 +1173,27 @@ end
 
 -- cases: array of { name, setup(impl) -> state, run(impl, state) }. Runs baseline and
 -- current alternately, GC before each timed region, prints the median of `runs` each.
-function H.bench(baseline, current, cases, runs)
+export type BenchCase = { name: string, setup: (any) -> any, run: (any, any) -> () }
+function H.bench(baseline: any, current: any, cases: { BenchCase }, runs: number?)
 	runs = runs or 15
-	local function median(list)
+	local function median(list: { number })
 		table.sort(list)
 		return list[(#list + 1) // 2]
 	end
 	for _, case in cases do
-		if filter and not string.find(case[1], filter, 1, true) then
+		if filter and not string.find(case.name, filter, 1, true) then
 			continue
 		end
-		local times = { {}, {} }
+		local times: { { number } } = { {}, {} }
 		for i = 1, runs + 2 do
 			for side = 1, 2 do
 				local which = if i % 2 == 0 then side else 3 - side
 				local impl = if which == 1 then baseline else current
-				local state = case[2](impl)
+				local state = case.setup(impl)
 				H.reset()
 				H.collect()
 				local start = os.clock()
-				case[3](impl, state)
+				case.run(impl, state)
 				local elapsed = os.clock() - start
 				if i > 2 then
 					table.insert(times[which], elapsed)
@@ -1170,7 +1202,7 @@ function H.bench(baseline, current, cases, runs)
 		end
 		local a, b = median(times[1]), median(times[2])
 		print(
-			string.format("%-36s base %9.3f ms   now %9.3f ms   %+6.1f%%", case[1], a * 1e3, b * 1e3, (b / a - 1) * 100)
+			string.format("%-36s base %9.3f ms   now %9.3f ms   %+6.1f%%", case.name, a * 1e3, b * 1e3, (b / a - 1) * 100)
 		)
 	end
 end

@@ -1,4 +1,6 @@
---!nocheck
+--!strict
+--!optimize 2
+
 -- A/B bench, medians: BASE=<directory with another init.luau> vs src. From the repo root:
 -- `BASE=<dir> lune run test/benches/review_bench [case filter]` (NATIVE=1: native code). The datatypes are Lune's.
 
@@ -9,14 +11,15 @@ local setup = require("../setup")
 local base, now = setup(process.env.BASE or "src")(), setup("src")()
 local g = H.globals
 
-local function case(name, n, make, value)
+local function case(name: string, n: number, make: (any) -> any, value: any): H.BenchCase
 	return {
-		`{name} x{n}`,
-		function(S)
+		name = `{name} x{n}`,
+		setup = function(S)
 			local codec = make(S)
-			return { codec = codec, value = if type(value) == "function" then value(S) else value, cursor = S.cursor(1024) }
+			local data = if type(value) == "function" then (value :: (any) -> any)(S) else value
+			return { codec = codec, value = data, cursor = S.cursor(1024) }
 		end,
-		function(_, state)
+		run = function(_, state)
 			local ser, des, cursor, data = state.codec.ser, state.codec.des, state.cursor, state.value
 			for _ = 1, n do
 				ser(cursor, data)
@@ -25,7 +28,7 @@ local function case(name, n, make, value)
 		end,
 	}
 end
-local function list(n, fn)
+local function list<T>(n: number, fn: (number) -> T): { T }
 	local xs = {}
 	for i = 1, n do
 		xs[i] = fn(i)
@@ -37,6 +40,15 @@ H.bench(base, now, {
 	case("u8", 100000, function(S)
 		return S.u8()
 	end, 200),
+	case("signed i24", 100000, function(S)
+		return S.i24()
+	end, -123456),
+	case("signed i56", 100000, function(S)
+		return S.i56()
+	end, -2 ^ 52 + 3),
+	case("signed i64", 100000, function(S)
+		return S.i64()
+	end, -2 ^ 52 + 3),
 	case("f64", 100000, function(S)
 		return S.f64()
 	end, 0.5),
@@ -49,6 +61,12 @@ H.bench(base, now, {
 	case("string of 12", 50000, function(S)
 		return S.string()
 	end, "Hello World!"),
+	case("buffer of 12", 50000, function(S)
+		return S.buffer()
+	end, buffer.fromstring("Hello World!")),
+	case("buffer of 128", 50000, function(S)
+		return S.buffer()
+	end, buffer.create(128)),
 	case("vector3 f32", 50000, function(S)
 		return S.vector3(S.f32())
 	end, vector.create(1, 2, 3)),
@@ -114,11 +132,11 @@ H.bench(base, now, {
 		}
 	end, 1),
 	{
-		"convert 512 decimal digits to base 256",
-		function()
+		name = "convert 512 decimal digits to base 256",
+		setup = function()
 			return string.rep("8675309", 73)
 		end,
-		function(S, text)
+		run = function(S, text)
 			S.string.convert(text, S.string.decimal, S.string.utf8)
 		end,
 	},

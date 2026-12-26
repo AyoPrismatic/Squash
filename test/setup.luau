@@ -1,4 +1,6 @@
---!nocheck
+--!strict
+--!optimize 2
+
 -- Loads Squash with Lune's Roblox datatypes, and fakes for the ones that Lune doesn't have.
 
 local H = require("./harness")

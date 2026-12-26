@@ -1,5 +1,5 @@
 {
-	"passed": 26,
+	"passed": 30,
 	"failed": 0,
 	"known_failures": 0,
 	"tests": [
@@ -9,6 +9,8 @@
 		{"id": "bug/array-of-length-0-and-without-length", "status": "pass"},
 		{"id": "bug/tuples-with-nil", "status": "pass"},
 		{"id": "bug/large-u64", "status": "pass"},
+		{"id": "numbers/signed-high-word", "status": "pass"},
+		{"id": "numbers/signed-wrap", "status": "pass"},
 		{"id": "bug/wide-ranges", "status": "pass"},
 		{"id": "bug/dates-before-1970", "status": "pass"},
 		{"id": "bug/endless-tweens", "status": "pass"},
@@ -26,6 +28,8 @@
 		{"id": "bug/codecs-are-freed", "status": "pass"},
 		{"id": "numbers/grouped-like-alone", "status": "pass"},
 		{"id": "strings/length-prefix", "status": "pass"},
+		{"id": "buffers/length-prefix", "status": "pass"},
+		{"id": "buffers/fixed-and-truncated", "status": "pass"},
 		{"id": "strings/truncated", "status": "pass"},
 		{"id": "strings/convert", "status": "pass"},
 		{"id": "fuzz/nested-codecs", "status": "pass"}
